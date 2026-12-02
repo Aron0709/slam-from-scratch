@@ -1,0 +1,8 @@
+{'n_landmarks': 15, 'observations': 320.667, 'ekf_s': 0.039, 'graph_build_s': 0.014, 'graph_solve_s': 0.036, 'ekf_ate': 1.748, 'graph_ate': 0.448}
+{'n_landmarks': 30, 'observations': 615.667, 'ekf_s': 0.063, 'graph_build_s': 0.017, 'graph_solve_s': 0.03, 'ekf_ate': 1.768, 'graph_ate': 0.429}
+{'n_landmarks': 60, 'observations': 1274.0, 'ekf_s': 0.103, 'graph_build_s': 0.02, 'graph_solve_s': 0.033, 'ekf_ate': 1.042, 'graph_ate': 0.391}
+{'n_landmarks': 120, 'observations': 2526.667, 'ekf_s': 0.432, 'graph_build_s': 0.035, 'graph_solve_s': 0.067, 'ekf_ate': 0.908, 'graph_ate': 0.247}
+{'n_landmarks': 240, 'observations': 5132.333, 'ekf_s': 4.333, 'graph_build_s': 0.089, 'graph_solve_s': 0.194, 'ekf_ate': 0.287, 'graph_ate': 0.104}
+{'n_landmarks': 480, 'observations': 10205.0, 'ekf_s': 48.417, 'graph_build_s': 0.223, 'graph_solve_s': 0.4, 'ekf_ate': 0.216, 'graph_ate': 0.116}
+EKF-SLAM: log-log slope over largest three sizes = 3.40
+Graph-SLAM: log-log slope over largest three sizes = 1.30

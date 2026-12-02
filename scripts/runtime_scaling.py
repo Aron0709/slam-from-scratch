@@ -16,6 +16,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.ticker import NullFormatter
 
 from slam2d.ekf_slam import dead_reckoning, run_ekf
 from slam2d.graph_slam import build_graph
@@ -29,22 +30,29 @@ REPEATS = 3
 
 
 def main() -> None:
+    import sys
+
+    if "--plot-only" in sys.argv:
+        with open(ROOT / "results/runtime_scaling.csv") as f:
+            plot([{k: float(v) for k, v in r.items()} for r in csv.DictReader(f)])
+        return
     rows = []
     for n in COUNTS:
         ekf_t, gb_t, gs_t, obs, ate_e, ate_g = [], [], [], [], [], []
-        for seed in range(REPEATS):
+        for seed in range(REPEATS if n <= 240 else 1):
             data = simulate(replace(SimConfig(), n_landmarks=n), seed)
             obs.append(sum(len(s) for s in data.scans))
-            t = time.perf_counter()
+            t = time.process_time()
             e = run_ekf(data, "known")
-            ekf_t.append(time.perf_counter() - t)
+            ekf_t.append(time.process_time() - t)
             ate_e.append(ate_rmse(e.poses, data.true_poses))
-            t = time.perf_counter()
+            t = time.process_time()
             dr = dead_reckoning(data.true_poses[0], data.odometry)
             g, _ = build_graph(data, dr)
-            gb_t.append(time.perf_counter() - t)
-            res = g.optimize()
-            gs_t.append(res.seconds)
+            gb_t.append(time.process_time() - t)
+            t = time.process_time()
+            g.optimize()
+            gs_t.append(time.process_time() - t)
             ate_g.append(ate_rmse(g.poses, data.true_poses))
         row = dict(
             n_landmarks=n,
@@ -63,7 +71,10 @@ def main() -> None:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
+    plot(rows)
 
+
+def plot(rows: list[dict[str, float]]) -> None:
     n = np.array([r["n_landmarks"] for r in rows])
     ekf = np.array([r["ekf_s"] for r in rows])
     gtot = np.array([r["graph_build_s"] + r["graph_solve_s"] for r in rows])
@@ -82,8 +93,10 @@ def main() -> None:
             color="#666666",
         )
         print(f"{name}: log-log slope over largest three sizes = {slope:.2f}")
+    ax.set_xticks(n, [str(int(v)) for v in n])
+    ax.xaxis.set_minor_formatter(NullFormatter())
     ax.set_xlabel("number of landmarks in the world", fontsize=9)
-    ax.set_ylabel("wall-clock seconds (median of 3)", fontsize=9)
+    ax.set_ylabel("CPU seconds (process time, median)", fontsize=9)
     ax.set_title("Runtime scaling, 289-step route", fontsize=11, loc="left")
     ax.legend(fontsize=8, frameon=False)
     style_axes(ax)

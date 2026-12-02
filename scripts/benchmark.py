@@ -65,16 +65,16 @@ def run_seed(seed: int) -> tuple[list[dict[str, object]], dict[str, np.ndarray]]
             )
         )
 
-    t = time.perf_counter()
+    t = time.process_time()
     dr = dead_reckoning(truth[0], data.odometry)
-    secs = time.perf_counter() - t
+    secs = time.process_time() - t
     m, ids = dead_reckoning_map(data, dr)
     record("Dead reckoning", dr, m, ids, secs)
 
     for name, assoc in [("EKF-SLAM", "known"), ("EKF-SLAM (NN)", "nn"), ("EKF-SLAM (JCBB)", "jcbb")]:
-        t = time.perf_counter()
+        t = time.process_time()
         e = run_ekf(data, assoc)
-        secs = time.perf_counter() - t
+        secs = time.process_time() - t
         st = e.filt.stats
         record(
             name,
@@ -87,16 +87,16 @@ def run_seed(seed: int) -> tuple[list[dict[str, object]], dict[str, np.ndarray]]
         )
         nees[name] = pose_nees(e.poses[1:], e.pose_covs[1:], truth[1:])
 
-    t = time.perf_counter()
+    t = time.process_time()
     g = run_graph_slam(data, dr, use_landmarks=True)
-    secs = time.perf_counter() - t
+    secs = time.process_time() - t
     record("Graph-SLAM", g.poses, g.landmarks, g.landmark_ids, secs, iterations=g.opt.iterations)
     marg = g.graph.marginals(poses=list(range(1, len(g.poses))))["poses"]
     nees["Graph-SLAM"] = pose_nees(g.poses[1:], marg, truth[1:])
 
-    t = time.perf_counter()
+    t = time.process_time()
     pg = run_graph_slam(data, dr, use_landmarks=False, use_loop_closures=True)
-    secs = time.perf_counter() - t
+    secs = time.process_time() - t
     record(
         "Pose graph (loop closures)",
         pg.poses,
@@ -138,7 +138,8 @@ def main() -> None:
 
     lines = [
         f"Monte-Carlo runs: {args.runs} seeds (0..{args.runs - 1}), mean ± std (median in brackets)\n",
-        "| Method | ATE RMSE [m] | ATE aligned [m] | Final pos. err [m] | Landmark RMSE [m] | #landmarks | DA accuracy | Runtime / run [ms] |",
+        "| Method | ATE RMSE [m] | ATE aligned [m] | Final pos. err [m] | Landmark RMSE [m] | #landmarks "
+        "| DA accuracy | CPU time / run [ms] |",
         "|---|---|---|---|---|---|---|---|",
     ]
 
