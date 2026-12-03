@@ -49,11 +49,27 @@ class FactorGraph:
     prior_w: Array = field(default_factory=lambda: np.eye(3) * 1e3)
 
     # -------------------------------------------------------------- building
-    def add_between(self, i: int, j: int, z: Array, cov: Array | None = None, info: Array | None = None) -> None:
+    def add_between(
+        self,
+        i: int,
+        j: int,
+        z: Array,
+        cov: Array | None = None,
+        info: Array | None = None,
+        sqrt_info: Array | None = None,
+    ) -> int:
+        """Add a relative-pose factor; returns its index. ``sqrt_info`` (W with WᵀW = Ω) may be
+        rank-deficient, which lets a factor constrain only some directions."""
         self.b_i.append(i)
         self.b_j.append(j)
         self.b_z.append(np.asarray(z, dtype=float))
-        self.b_w.append(_sqrt_info(info, True) if info is not None else _sqrt_info(np.asarray(cov)))
+        if sqrt_info is not None:
+            self.b_w.append(np.asarray(sqrt_info, dtype=float))
+        elif info is not None:
+            self.b_w.append(_sqrt_info(info, True))
+        else:
+            self.b_w.append(_sqrt_info(np.asarray(cov)))
+        return len(self.b_i) - 1
 
     def add_range_bearing(self, i: int, lm: int, z: Array, cov: Array) -> None:
         self.rb_i.append(i)

@@ -73,3 +73,19 @@ def nees_bounds(dof: int, n_runs: int, prob: float = 0.95) -> tuple[float, float
         float(chi2.ppf(a, dof * n_runs) / n_runs),
         float(chi2.ppf(1 - a, dof * n_runs) / n_runs),
     )
+
+
+def rpe_rmse(est: Array, truth: Array, delta: int = 10) -> tuple[float, float]:
+    """Relative pose error over ``delta`` steps: (translation RMSE [m], rotation RMSE [rad]).
+
+    Compares the relative motion est_k⁻¹ est_{k+δ} with the true one (Sturm et al. 2012),
+    so it measures local consistency independently of the global frame.
+    """
+    from .geometry import between
+
+    if len(est) <= delta:
+        return float("nan"), float("nan")
+    errs = np.array(
+        [between(between(truth[k], truth[k + delta]), between(est[k], est[k + delta])) for k in range(len(est) - delta)]
+    )
+    return float(np.sqrt(np.mean(np.sum(errs[:, :2] ** 2, axis=1)))), float(np.sqrt(np.mean(errs[:, 2] ** 2)))
