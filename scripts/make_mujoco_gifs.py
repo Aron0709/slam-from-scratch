@@ -2,6 +2,7 @@
 
     MUJOCO_GL=egl python scripts/make_mujoco_gifs.py aliasing   # media/mujoco_aliasing.gif
     MUJOCO_GL=egl python scripts/make_mujoco_gifs.py tunnel     # media/mujoco_tunnel.gif
+    MUJOCO_GL=egl python scripts/make_mujoco_gifs.py tunnel-fix # media/mujoco_tunnel_lateral_fix.gif
 
 (On macOS leave MUJOCO_GL unset.) The robot body is played back along the *true* trajectory;
 coloured markers show what each back end *believes*: its trajectory, its current pose (ghost
@@ -28,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 W, H, HEADER = 560, 400, 58
 RED = (0.88, 0.16, 0.14, 1.0)
 GREEN = (0.10, 0.65, 0.25, 1.0)
+ORANGE = (0.95, 0.50, 0.05, 1.0)
 TRUTH = (0.25, 0.25, 0.25, 0.9)
 
 
@@ -130,18 +132,30 @@ def aliasing_gif(seed: int, ratio: float, every: int) -> None:
 
 
 # ---------------------------------------------------------------------------- tunnel
-def tunnel_gif(seed: int, every: int) -> None:
+def tunnel_gif(seed: int, every: int, fix: bool = False) -> None:
+    """Naive vs degeneracy-aware fusion, or (``fix=True``) round-1 vs round-2 degeneracy handling."""
     cfg = TunnelConfig()
     data = simulate_tunnel(cfg, seed)
     truth = data.true_poses
     n = len(truth)
-    results = {m: run_tunnel(data, m) for m in ("naive", "aware")}
+    if fix:
+        results = {"naive": run_tunnel(data, "aware", remap="eigen"), "aware": run_tunnel(data, "aware")}
+        variants = [
+            ("Round 1: eigenvector remap (mixed m/rad)", "naive", ORANGE),
+            ("Round 2: axial-translation remap", "aware", GREEN),
+        ]
+        out_name = "mujoco_tunnel_lateral_fix"
+    else:
+        results = {m: run_tunnel(data, m) for m in ("naive", "aware")}
+        variants = [("Naive ICP fusion", "naive", RED), ("Degeneracy-aware ICP fusion", "aware", GREEN)]
+        out_name = "mujoco_tunnel"
     scene = Scene(data.segments, robot_scale=1.6)
     renderer = mujoco.Renderer(scene.model, H, W, max_geom=15000)
     cam = mujoco.MjvCamera()
     cam.distance, cam.elevation, cam.azimuth = 12.0, -76.0, 90.0
+    if fix:  # look straight down so the lateral offset inside the 3 m tunnel is visible
+        cam.distance, cam.elevation = 9.0, -88.0
     ray_angles = np.linspace(-np.pi, np.pi, 72, endpoint=False)
-    variants = [("Naive ICP fusion", "naive", RED), ("Degeneracy-aware ICP fusion", "aware", GREEN)]
     frames: list[Image.Image] = []
     for k in list(range(1, n, every)) + [n - 1]:
         scene.set_pose(truth[k])
@@ -174,6 +188,16 @@ def tunnel_gif(seed: int, every: int) -> None:
             lam = icp.eigvals[0]
             deg = lam < cfg.degeneracy_threshold
             axial = est[k, 0] - truth[k, 0]
+            if fix:
+                lat = est[k, 1] - truth[k, 1]
+                head = np.rad2deg(np.arctan2(np.sin(est[k, 2] - truth[k, 2]), np.cos(est[k, 2] - truth[k, 2])))
+                lines = [
+                    f"x = {truth[k, 0]:5.1f} m  ·  λmin(JᵀJ) = {lam:6.1f}  ·  {'degenerate' if deg else 'constrained'}",
+                    f"lateral error {lat:+.2f} m  ·  heading error {head:+.2f}°  ·  axial {axial:+.2f} m",
+                ]
+                col = (215, 110, 0) if mode == "naive" else (25, 140, 60)
+                panels.append(panel(img, title, lines, col))
+                continue
             if mode == "naive":
                 status = "ICP solved in all 3 directions"
             else:
@@ -189,8 +213,8 @@ def tunnel_gif(seed: int, every: int) -> None:
         frame.paste(panels[1], (W + 6, 0))
         frames.append(frame)
         print(f"frame step {k}", flush=True)
-    save_gif(frames, ROOT / "media" / "mujoco_tunnel.gif", ms=90, hold=15)
-    frames[-1].save(ROOT / "media" / "mujoco_tunnel_final.png")
+    save_gif(frames, ROOT / "media" / f"{out_name}.gif", ms=90, hold=15)
+    frames[-1].save(ROOT / "media" / f"{out_name}_final.png")
     # sanity check: MuJoCo lidar and the 2D ray caster used by the estimator agree
     scene.set_pose(truth[n // 2])
     a = scene.lidar(cfg.angles, cfg.max_range)
@@ -201,7 +225,7 @@ def tunnel_gif(seed: int, every: int) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("which", choices=["aliasing", "tunnel"])
+    ap.add_argument("which", choices=["aliasing", "tunnel", "tunnel-fix"])
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--ratio", type=float, default=0.3)
     ap.add_argument("--every", type=int, default=0, help="render every n-th step")
@@ -209,7 +233,7 @@ def main() -> None:
     if args.which == "aliasing":
         aliasing_gif(args.seed, args.ratio, args.every or 6)
     else:
-        tunnel_gif(args.seed, args.every or 3)
+        tunnel_gif(args.seed, args.every or 3, fix=args.which == "tunnel-fix")
 
 
 if __name__ == "__main__":

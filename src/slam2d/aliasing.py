@@ -221,6 +221,11 @@ VARIANTS: dict[str, tuple[str, str]] = {
     "GNC-GM": ("gnc-gm", "ls"),
     "GNC-TLS (LS start)": ("gnc-tls", "ls"),
     "GNC-TLS (odometry start)": ("gnc-tls", "odometry"),
+    "SC (LS start)": ("sc", "ls"),
+    "SC (odometry start)": ("sc", "odometry"),
+    "SC (incremental)": ("sc", "incremental"),
+    "AEROS (LS start)": ("aeros", "ls"),
+    "AEROS (odometry start)": ("aeros", "odometry"),
 }
 
 

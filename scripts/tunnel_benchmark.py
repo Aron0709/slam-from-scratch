@@ -17,11 +17,18 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+from slam2d.geometry import wrap_angle
 from slam2d.metrics import ate_rmse, rpe_rmse
 from slam2d.tunnel import TunnelConfig, run_tunnel, simulate_tunnel, tunnel_mask
 
 ROOT = Path(__file__).resolve().parents[1]
-MODES = {"wheel": "Wheel odometry only", "naive": "Naive ICP fusion", "aware": "Degeneracy-aware"}
+# key -> (run_tunnel mode, remap, display name)
+MODES = {
+    "wheel": ("wheel", None, "Wheel odometry only"),
+    "naive": ("naive", None, "Naive ICP fusion"),
+    "aware_r1": ("aware", "eigen", "Degeneracy-aware, round 1 (eigenvector remap)"),
+    "aware": ("aware", "translation", "Degeneracy-aware, round 2 (axial-translation remap)"),
+}
 
 
 def main() -> None:
@@ -36,9 +43,10 @@ def main() -> None:
         truth = data.true_poses
         inside = tunnel_mask(data)
         k_exit = int(np.flatnonzero(inside)[-1])
-        for mode, name in MODES.items():
-            res = run_tunnel(data, mode)
+        for key, (mode, remap, name) in MODES.items():
+            res = run_tunnel(data, mode, remap=remap)
             err = res.poses[:, :2] - truth[:, :2]
+            head_err = np.rad2deg(wrap_angle(res.poses[:, 2] - truth[:, 2]))
             row: dict[str, float | int | str] = {
                 "seed": seed,
                 "method": name,
@@ -46,6 +54,9 @@ def main() -> None:
                 "rpe": rpe_rmse(res.poses, truth)[0],
                 "axial_err_exit": float(err[k_exit, 0]),
                 "lateral_err_exit": float(err[k_exit, 1]),
+                "heading_err_exit_deg": float(head_err[k_exit]),
+                "lateral_rmse_tunnel": float(np.sqrt(np.mean(err[inside, 1] ** 2))),
+                "heading_rmse_tunnel_deg": float(np.sqrt(np.mean(head_err[inside] ** 2))),
                 "max_axial_err_tunnel": float(np.max(np.abs(err[inside, 0]))),
                 "final_err": float(np.linalg.norm(err[-1])),
             }
@@ -60,7 +71,7 @@ def main() -> None:
                 row["degenerate_steps"] = 0
             rows.append(row)
             if seed == 0:
-                keep[mode] = res
+                keep[key] = res
         if seed == 0:
             keep["data"] = data
         print(f"seed {seed} done", flush=True)
@@ -90,17 +101,30 @@ def main() -> None:
         "| final pos. err [m] |",
         "|---|---|---|---|---|---|---|---|",
     ]
-    for name in MODES.values():
+    def ms(a: np.ndarray) -> str:
+        return "–" if np.all(np.isnan(a)) else f"{np.mean(a):.3f} ± {np.std(a):.3f}"
 
-        def ms(a: np.ndarray) -> str:
-            return "–" if np.all(np.isnan(a)) else f"{np.mean(a):.3f} ± {np.std(a):.3f}"
-
+    for _, _, name in MODES.values():
         lines.append(
             f"| {name} | {ms(col(name, 'ate'))} | {ms(col(name, 'rpe'))} | {ms(np.abs(col(name, 'axial_err_exit')))} "
             f"| {ms(col(name, 'max_axial_err_tunnel'))} | {ms(col(name, 'sigma_axial_exit'))} "
             f"| {ms(col(name, 'norm_axial_err_exit'))} | {ms(col(name, 'final_err'))} |"
         )
-    deg = col(MODES["aware"], "degenerate_steps")
+    lines += [
+        "",
+        "## Lateral / longitudinal / heading error (round-1 vs round-2 degeneracy handling)",
+        "",
+        "| Method | \\|lateral err\\| at exit [m] | signed lateral at exit [m] | lateral RMSE in tunnel [m] "
+        "| \\|axial err\\| at exit [m] | \\|heading err\\| at exit [°] | heading RMSE in tunnel [°] |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for _, _, name in MODES.values():
+        lines.append(
+            f"| {name} | {ms(np.abs(col(name, 'lateral_err_exit')))} | {ms(col(name, 'lateral_err_exit'))} "
+            f"| {ms(col(name, 'lateral_rmse_tunnel'))} | {ms(np.abs(col(name, 'axial_err_exit')))} "
+            f"| {ms(np.abs(col(name, 'heading_err_exit_deg')))} | {ms(col(name, 'heading_rmse_tunnel_deg'))} |"
+        )
+    deg = col(MODES["aware"][2], "degenerate_steps")
     lines += ["", f"Steps flagged degenerate (aware): {np.mean(deg):.1f} ± {np.std(deg):.1f} per run."]
     aware = keep["aware"]
     lam = aware.min_eigvals  # type: ignore[attr-defined]
@@ -117,19 +141,24 @@ def main() -> None:
     # ---- plot: eigenvalue trace + axial error over x for seed 0
     data = keep["data"]
     truth = data.true_poses  # type: ignore[attr-defined]
-    fig, axes = plt.subplots(2, 1, figsize=(9, 6), sharex=True)
+    fig, axes = plt.subplots(3, 1, figsize=(9, 8.5), sharex=True)
     ev = np.array([r.eigvals for r in aware.icp])  # type: ignore[attr-defined]
     for i, lab in enumerate(["λ₁ (min)", "λ₂", "λ₃"]):
         axes[0].semilogy(xs, ev[:, i], label=lab)
     axes[0].axhline(cfg.degeneracy_threshold, color="k", ls="--", lw=1, label="threshold")
     axes[0].set_ylabel(r"eigenvalues of ICP $J^\top J$")
     axes[0].legend(fontsize=8, ncol=4)
-    for mode, c in zip(MODES, ["#888888", "#d62728", "#2ca02c"]):
-        res = keep[mode]
-        axes[1].plot(truth[:, 0], res.poses[:, 0] - truth[:, 0], color=c, label=MODES[mode])  # type: ignore[attr-defined]
+    colors = ["#888888", "#d62728", "#ff7f0e", "#2ca02c"]
+    for (key, (_, _, name)), c in zip(MODES.items(), colors):
+        res = keep[key]
+        axes[1].plot(truth[:, 0], res.poses[:, 0] - truth[:, 0], color=c, label=name)  # type: ignore[attr-defined]
+        if key != "wheel":
+            axes[2].plot(truth[:, 0], res.poses[:, 1] - truth[:, 1], color=c, label=name)  # type: ignore[attr-defined]
     axes[1].set_ylabel("axial error x̂ − x [m]")
-    axes[1].set_xlabel("true position along the tunnel x [m]")
-    axes[1].legend(fontsize=8)
+    axes[2].set_ylabel("lateral error ŷ − y [m]")
+    axes[2].set_xlabel("true position along the tunnel x [m]")
+    axes[1].legend(fontsize=7)
+    axes[2].legend(fontsize=7)
     for ax in axes:
         ax.axvspan(0, cfg.tunnel_length, color="#ffe9a8", alpha=0.35, lw=0)
         ax.grid(alpha=0.3)

@@ -16,13 +16,13 @@ Three estimators share the same data:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from .geometry import Array, between, compose
 from .graph_slam import FactorGraph
-from .lidar import ICPResult, icp_point_to_line, raycast, scan_points
+from .lidar import ICPResult, degenerate_translation_axes, icp_point_to_line, raycast, scan_points
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,10 @@ class TunnelConfig:
     icp_sigma: tuple[float, float, float] = (0.01, 0.01, float(np.deg2rad(0.1)))
     # λ_min(JᵀJ) is ~130 in the halls and ~1.5-3.5 inside the tunnel (see results/tunnel.md)
     degeneracy_threshold: float = 10.0
+    # how the degenerate direction is handled (see ``lidar.icp_point_to_line``): "translation" keeps
+    # only the pure axial translation at the odometry guess (round 2); "eigen" remaps along the
+    # mixed-unit eigenvector of JᵀJ (round 1), which biases the heading and hence the lateral error
+    remap: str = "translation"
 
     @property
     def odom_cov(self) -> Array:
@@ -127,9 +131,12 @@ class TunnelResult:
         return np.array([bool(r.degenerate.any()) for r in self.icp])
 
 
-def run_tunnel(data: TunnelData, mode: str = "aware") -> TunnelResult:
-    """Estimate the trajectory with ``mode`` in {"wheel", "naive", "aware"}."""
-    cfg = data.config
+def run_tunnel(data: TunnelData, mode: str = "aware", remap: str | None = None) -> TunnelResult:
+    """Estimate the trajectory with ``mode`` in {"wheel", "naive", "aware"}.
+
+    ``remap`` overrides ``data.config.remap`` ("translation" = round-2 fix, "eigen" = round 1).
+    """
+    cfg = data.config if remap is None else replace(data.config, remap=remap)
     dr = dead_reckon(data.true_poses[0], data.odometry)
     if mode == "wheel":
         return TunnelResult(dr)
@@ -142,11 +149,10 @@ def run_tunnel(data: TunnelData, mode: str = "aware") -> TunnelResult:
     icps: list[ICPResult] = []
     for k, u in enumerate(data.odometry):
         g.add_between(k, k + 1, u, cov=cfg.odom_cov)
-        res = icp_point_to_line(data.scans[k], data.scans[k + 1], init=u, degeneracy_threshold=thr)
+        res = icp_point_to_line(data.scans[k], data.scans[k + 1], init=u, degeneracy_threshold=thr, remap=cfg.remap)
         icps.append(res)
         if mode == "aware" and res.degenerate.any():
-            V = res.eigvecs[:, ~res.degenerate]
-            P = V @ V.T  # projector onto the well-constrained subspace (frame of scan k)
+            P = icp_information_projector(res, cfg.remap)  # frame of scan k
             # the factor error is expressed in the measurement frame; rotate it back to scan k's frame
             c, s = np.cos(res.delta[2]), np.sin(res.delta[2])
             Rz = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
@@ -155,6 +161,20 @@ def run_tunnel(data: TunnelData, mode: str = "aware") -> TunnelResult:
             g.add_between(k, k + 1, res.delta, sqrt_info=W_icp)
     g.optimize(method="lm", max_iter=30)
     return TunnelResult(g.poses, icps, g)
+
+
+def icp_information_projector(res: ICPResult, remap: str = "translation") -> Array:
+    """3×3 projector P (frame of the reference scan) that removes the degenerate direction(s).
+
+    ``"translation"`` removes the pure axial translation only (θ row/column untouched), so the
+    factor keeps its full heading and lateral information. ``"eigen"`` (round 1) projects onto the
+    well-constrained eigenvectors of the mixed-unit JᵀJ, which couples heading and axial motion.
+    """
+    if remap == "eigen":
+        V = res.eigvecs[:, ~res.degenerate]
+        return np.asarray(V @ V.T, dtype=np.float64)
+    D = degenerate_translation_axes(res.eigvecs[:, res.degenerate])
+    return np.asarray(np.eye(3) - D @ D.T, dtype=np.float64)
 
 
 def tunnel_mask(data: TunnelData) -> np.ndarray:

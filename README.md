@@ -27,10 +27,16 @@ whole trajectory moves back onto the truth.*
 - **Tested on real public pose graphs.** The same back end solves the Intel Research Lab and
   Manhattan M3500 g2o datasets, starting from raw odometry, in under 2 s.
 - **Edge cases, shown in 3D MuJoCo** ([section below](#edge-cases-perceptual-aliasing-and-a-featureless-tunnel-mujoco)):
-  - Perceptual aliasing. A GNC-TLS robust back end keeps ATE at 0.41 m with up to 50 % false
-    loop closures (tested to 70 %); plain LM ends 17 m off.
+  - Perceptual aliasing. A GNC-TLS robust back end keeps ATE at 0.41 m with up to 70 % false
+    loop closures (it breaks at 80 %); plain LM ends 16–17 m off. Round 2 adds switchable
+    constraints (SC) and an AEROS-style adaptive kernel to the same benchmark: SC from a
+    least-squares start is the most robust *LS-start* method (8/10 seeds at 70 %), AEROS works to
+    50 %, and neither beats GNC-TLS with an odometry start.
   - A featureless tunnel. Degeneracy-aware ICP fusion cuts drift along the tunnel 3.3× and
-    keeps the reported covariance consistent.
+    keeps the reported covariance consistent. Round 2 fixed a heading bias that the round-1
+    version introduced: lateral error at the tunnel exit 0.63 → 0.34 m, ATE 0.42 → 0.28 m.
+- **Live viewer:** `scripts/view.py` drives the robot through either scene in an interactive
+  MuJoCo window ([how to run](#live-mujoco-viewer)).
 
 ## Results
 
@@ -203,10 +209,11 @@ of 990 true closures were kept. Full tables, including closures kept and CPU tim
 - **DCS works well up to 50 %.** Its weight falls off as 1/χ⁴, so it acts almost like a
   redescending kernel. It also pushes about half of the *true* closures below weight 0.5, which
   explains its slightly higher ATE at 0 % (0.49 vs 0.41 m).
-- **Breaking point** (`--ratios 0.6 0.7 0.8 --tag _stress`,
+- **Breaking point** (`--ratios 0.6 0.7 0.8 0.9 --tag _stress`,
   [`results/robust_aliasing_stress.md`](results/robust_aliasing_stress.md)): GNC-TLS (odometry
   start) still succeeds on 10/10 seeds at 60 % and 70 % false closures, and fails on all 10 at
-  80 %. DCS succeeds on 6/10 at 60 % and 0/10 at 70 %. GNC-GM and the LS-start GNC-TLS succeed on 0/10 at all three ratios.
+  80 % and 90 %. DCS succeeds on 6/10 at 60 % and 0/10 at 70 %. GNC-GM and the LS-start GNC-TLS
+  succeed on 0/10 at every ratio from 60 % on.
 - **More drift, harder problem** (`--odom-sigma 0.04 0.02 0.6 --tag _highdrift`,
   [`results/robust_aliasing_highdrift.md`](results/robust_aliasing_highdrift.md)): with odometry heading noise doubled to 0.6°/m, odometry alone drifts to a median ATE of
   3.47 m (max 9.07 m). Here GNC-TLS (odometry start) keeps a median ATE of 0.73 m up to 30 %,
@@ -217,6 +224,90 @@ of 990 true closures were kept. Full tables, including closures kept and CPU tim
   aliasing distance (8 m between corridors). Once drift is comparable to that distance, a
   robust kernel alone stops being enough; pairwise-consistency checks (PCM) would be the next
   step.
+  In the round-2 rerun of this regime, SC (LS start) succeeds on 4, 4, 5, 6, 5 and 4 of 10 seeds
+  from 0 to 50 %. It is the only method that does not collapse at 50 %, but its median ATE is
+  0.87–1.26 m. AEROS (LS start) succeeds on 8, 6, 2, 4, 2 and 0 of 10. The odometry-start and
+  incremental SC/AEROS variants stay at odometry level (median 3.44–3.47 m).
+
+### 1b. Round 2: switchable constraints and an AEROS-style adaptive kernel
+
+Both are in `src/slam2d/robust.py` and run in the same benchmark (same worlds, seeds and closures):
+
+- **Switchable constraints (SC)**, Sünderhauf & Protzel (IROS 2012). Every loop closure gets a
+  switch variable s ∈ [0, 1]. Its whitened residual becomes s·W e, and a switch prior (1 − s)/Ξ
+  with Ξ = 1 (the paper's value) is added. Poses and switches are optimised *jointly*: I extended
+  the sparse Jacobian with one column per switch (∂(sWe)/∂s = We) and run the same LM loop,
+  clamping s to [0, 1]. A unit test checks that the solver lands on the analytic stationary point
+  s = Ξ⁻² / (Ξ⁻² + χ²).
+- **AEROS-style adaptive kernel**, after Ramezani, Mattamala & Fallon (Front. Robot. AI 2022), using
+  Barron's general kernel ρ(r; α, c) with c = 1 on the whitened residual norm. The shape α is a
+  latent variable. Each outer iteration first fits α ∈ [−10, 2] to the current residuals by
+  minimising the truncated negative log-likelihood Σ ρ(rᵢ; α) + N log Z(α) (bounded 1-D search;
+  log Z is integrated numerically on [−30, 30]). It then re-solves the poses with that kernel's
+  IRLS weights. This is the alternating version; the paper folds α into the least-squares problem
+  itself, which I did not reproduce.
+- Each runs from a least-squares start ("LS start"), from chained odometry, and (SC only)
+  **batch-incrementally**: prefixes of 25, 50, … poses, each warm-started from the previous
+  solution. SC was designed for that online setting.
+
+ATE RMSE [m], median (max) over 10 seeds, 0–90 % false closures
+([`results/robust_aliasing.md`](results/robust_aliasing.md),
+[`results/robust_aliasing_stress.md`](results/robust_aliasing_stress.md)):
+
+| Method | 0 % | 10 % | 30 % | 50 % | 60 % | 70 % | 80 % | 90 % |
+|---|---|---|---|---|---|---|---|---|
+| LM (plain least squares) | 0.41 (0.76) | 17.33 (18.46) | 17.16 (17.93) | 16.52 (17.10) | 16.17 (16.88) | 16.09 (16.70) | 15.70 (16.02) | 15.29 (15.64) |
+| DCS | 0.49 (0.84) | 0.46 (0.77) | 0.47 (1.02) | 0.46 (1.02) | 0.59 (14.79) | 14.79 (15.41) | 15.08 (15.44) | 15.23 (18.24) |
+| GNC-TLS (odometry start) | **0.41 (0.76)** | **0.41 (0.76)** | **0.41 (0.76)** | **0.41 (0.76)** | **0.41 (0.76)** | **0.41 (0.76)** | 18.05 (18.20) | 18.05 (18.27) |
+| SC (LS start) | 0.45 (1.06) | 0.59 (1.28) | 0.46 (1.81) | 0.63 (1.59) | 0.62 (1.59) | 0.76 (1.53) | 11.05 (14.31) | 15.00 (16.35) |
+| SC (odometry start) | 1.01 (4.60) | 1.07 (4.60) | 1.48 (4.60) | 1.48 (4.60) | 1.48 (4.60) | 1.48 (4.60) | 1.48 (4.60) | 1.48 (4.60) |
+| SC (incremental) | 0.80 (4.60) | 0.97 (4.60) | 0.97 (4.60) | 1.34 (4.60) | 1.39 (4.60) | 1.48 (4.60) | 1.38 (4.60) | 1.31 (4.60) |
+| AEROS (LS start) | 0.42 (0.76) | 0.47 (0.79) | 0.46 (0.77) | 0.58 (14.88) | 13.20 (18.19) | 15.14 (18.21) | 17.79 (18.20) | 18.00 (18.22) |
+| AEROS (odometry start) | 1.74 (4.62) | 1.74 (4.62) | 1.74 (4.62) | 1.74 (4.62) | 1.74 (4.62) | 1.74 (4.62) | 1.74 (4.62) | 1.74 (4.62) |
+
+Success rate (ATE < 1 m) and median CPU time per solve:
+
+| Method | success 0 / 30 / 50 / 70 / 90 % | CPU [s] at 0 / 50 / 90 % |
+|---|---|---|
+| LM | 10 / 0 / 0 / 0 / 0 of 10 | 0.02 / 0.11 / 0.17 |
+| DCS | 10 / 9 / 9 / 0 / 0 | 0.41 / 1.09 / 2.56 |
+| GNC-TLS (odometry start) | 10 / 10 / 10 / 10 / 0 | 0.42 / 0.77 / 1.72 |
+| SC (LS start) | 9 / 8 / 7 / 8 / 0 | 0.29 / 0.68 / 1.15 |
+| SC (odometry start) | 5 / 4 / 4 / 4 / 4 | 0.18 / 0.16 / 0.18 |
+| SC (incremental) | 7 / 5 / 5 / 4 / 5 | 1.04 / 0.85 / 1.11 |
+| AEROS (LS start) | 10 / 10 / 8 / 0 / 0 | 0.12 / 0.97 / 1.86 |
+| AEROS (odometry start) | 2 / 2 / 2 / 2 / 2 | 0.03 / 0.05 / 0.08 |
+
+What this shows:
+
+- **No new method beats GNC-TLS with an odometry start.** It is still the only one at 0.41 m on
+  every seed up to 70 %. At 80 % and 90 % every method that actually uses the closures fails. The
+  odometry-start SC/AEROS rows still reach 4–5 and 2 of 10 seeds under 1 m there, but only because
+  they switch off nearly every closure (next bullet). They sit at odometry-level accuracy at every
+  ratio.
+- **SC from a least-squares start is the most robust LS-start method.** It keeps 8/10 seeds under
+  1 m at 70 %, where DCS, AEROS and LS-start GNC-TLS are all at 0/10. It kept no false closure
+  (weight ≥ 0.5) at any ratio up to 70 %; it kept 75 of 3960 at 80 %. The price is accuracy: with Ξ = 1 a true closure
+  with χ² ≈ 3 settles at s = 1/(1 + χ²) ≈ 0.25, so SC keeps only 120–142 of 990 true closures at
+  weight ≥ 0.5 and its median ATE is 0.45–0.76 m instead of 0.41 m.
+- **SC and AEROS fail from odometry, and incremental solving does not rescue SC here.** In this
+  building the first true loop closure arrives only after a full lap. By then odometry has drifted
+  metres, which is 20σ or more for a 5 cm closure. Every true closure therefore looks like an outlier: SC switches
+  them off, and AEROS fits α = −10 (its lower bound) and rejects everything. Both
+  fall back to roughly odometry (1.48 and 1.74 m median). The incremental prefixes do not change
+  that, because the residuals are already metres when the first closure arrives. GNC-TLS escapes
+  this because its first iterations use an almost convex surrogate, so even huge residuals keep
+  some weight.
+- **AEROS's α tracks the outlier ratio.** From an LS start the fitted shape falls from α = 1.24
+  (median) at 0 % to −0.19, −0.82 and −1.67 at 10, 30 and 50 %. The kernel does adapt, but the
+  adaptation is driven by an LS solution that is already 17 m off, so beyond 50 % it picks a kernel
+  that fits the wrong map. At 0 % its ATE is close to LM's (0.42 vs 0.41 m), as it should be for
+  an adaptive kernel. It keeps only about half of the true closures from 10 % on (455–493 of 990).
+  I think the reason is that c = 1 is applied to the norm of a 3-D residual, whose inlier spread is
+  wider than a 1-D unit Gaussian; I did not tune c.
+- **Runtime:** all robust methods cost 0.1–2.6 s per solve on this 416-pose graph, against
+  0.02–0.17 s for plain LM. SC adds one variable per closure, but its joint LM is not slower than
+  the IRLS loops.
 
 ### 2. Featureless tunnel → degeneracy-aware scan matching
 
@@ -242,6 +333,8 @@ the axis, reported with high confidence.
    eigenvector is the tunnel axis. The threshold is λ < 10.
 2. **Solution remapping.** Gauss–Newton steps are taken only along well-constrained
    eigenvectors. Along the degenerate one, ICP keeps its initial guess, which is the wheel odometry.
+   *(Round 2 changed this step: ICP now solves all three directions and only the pure axial
+   translation is reset to the odometry guess afterwards. See "Round 2" below.)*
 3. **Constrain only what was observed.** The ICP factor's information is projected onto the
    well-constrained subspace: W = diag(1/σ) · P · R_z with P = V_good V_goodᵀ. I added a
    `sqrt_info` option to `FactorGraph.add_between` for these rank-deficient factors. Wheel
@@ -255,7 +348,8 @@ the axis, reported with high confidence.
 |---|---|---|---|---|---|---|
 | Wheel odometry only | 1.730 ± 1.384 | 0.084 ± 0.007 | 0.356 ± 0.216 | 0.420 ± 0.207 | – | – |
 | Naive ICP fusion | 0.505 ± 0.198 | 0.154 ± 0.017 | 0.736 ± 0.496 | 0.890 ± 0.399 | 0.119 | 6.19 ± 4.18 |
-| **Degeneracy-aware** | **0.419 ± 0.102** | **0.059 ± 0.008** | **0.222 ± 0.160** | **0.322 ± 0.158** | 0.247 | **0.90 ± 0.65** |
+| Degeneracy-aware, round 1 | 0.419 ± 0.102 | 0.059 ± 0.008 | 0.222 ± 0.160 | 0.322 ± 0.158 | 0.247 | 0.90 ± 0.65 |
+| **Degeneracy-aware, round 2** | **0.275 ± 0.122** | **0.059 ± 0.008** | **0.221 ± 0.160** | **0.320 ± 0.158** | 0.247 | **0.90 ± 0.65** |
 
 ![ICP eigenvalues and axial error along the tunnel](media/tunnel_degeneracy.png)
 
@@ -268,12 +362,56 @@ the axis, reported with high confidence.
 - **Lidar still helps.** Both fusions cut ATE a lot compared with wheel odometry alone (1.73 m),
   because lidar fixes heading and lateral drift. The aware version keeps that benefit and removes
   the axial failure.
-- **One trade-off I have not explained yet:** the aware version's |lateral| error at the exit is
-  larger (0.63 m vs 0.33 m for naive; `results/tunnel.csv`). My guess is that the discarded
-  eigenvector is not purely the x axis: it mixes in some heading, because translation and
-  rotation share one matrix in different units. Projecting it out may therefore also drop some
-  heading information. Scaling the rotation column by a characteristic length before the
-  eigen-decomposition is the next thing to try.
+- **Round 1 had a lateral-error regression; round 2 fixes it** (next section).
+
+#### Round 2: the lateral error and the information-matrix "units bug"
+
+![Round-1 vs round-2 degeneracy handling, top-down view](media/mujoco_tunnel_lateral_fix.gif)
+
+*Left: round 1 (eigenvector remap). Right: round 2 (axial-translation remap). Seed 0, camera
+looking straight down. Grey is the truth. At the tunnel exit the round-1 estimate sits 0.77 m to
+the side of the truth, the round-2 estimate 0.38 m (`results/tunnel.csv`).*
+
+In round 1 the degeneracy-aware estimate had **twice the lateral error of naive fusion at the
+tunnel exit** (0.63 m vs 0.33 m). My guess was a units/scaling bug in how the 3×3 ICP
+information was projected, since translation (m) and rotation (rad) share one matrix. I tested
+that guess first, and it was wrong. `scripts/tunnel_diagnostics.py` →
+[`results/tunnel_diagnostics.json`](results/tunnel_diagnostics.json), 10 seeds, 1480 degenerate steps:
+
+- The degenerate eigenvector of the mixed-unit JᵀJ carries almost no heading: median |θ component|
+  0.0003, 95th percentile 0.009, max 0.024.
+- Replacing the Euclidean projector W·V·Vᵀ with an Ω-consistent one, which removes the degenerate
+  direction in *whitened* coordinates, changes the exit lateral error from 0.6293 to 0.6290 m.
+  The information matrix was not the problem.
+- **The cause was the ICP solution itself.** Summed over the tunnel, the per-step ICP heading error
+  is −0.05° ± 0.11° (3/10 seeds positive) for ICP without remapping. With round-1 solution
+  remapping it is **+0.22° ± 0.18° (9/10 seeds positive)**, a systematic heading bias that
+  integrates into lateral drift. Remapping keeps the estimate at the odometry guess along the
+  degenerate eigenvector during *every* Gauss–Newton iteration. That gives the *conditional* optimum
+  of (y, θ) at fixed axial position, and the scan's weak, biased axial information leaks into the
+  heading through the x–θ coupling in JᵀJ. The bias in that axial information is real: the
+  unconstrained ICP is short in all 10 seeds, by 5.6 mm per step on average. So the units *are*
+  involved, through the mixed (x, θ) coupling, but in the remapping step rather than in the
+  information matrix.
+- **Fix** (`remap="translation"` in `lidar.icp_point_to_line`, now the default in `TunnelConfig`):
+  solve ICP in all three directions, then reset only the pure-translation component along the
+  degenerate axis to the odometry guess. The heading stays at the full ICP solution. The factor's
+  projector now also removes only that pure translation axis (θ row and column untouched;
+  `tunnel.icp_information_projector`).
+
+Lateral / longitudinal / heading error, mean ± std over 10 seeds ([`results/tunnel.md`](results/tunnel.md)):
+
+| Method | \|lateral\| at exit [m] | lateral RMSE in tunnel [m] | \|axial\| at exit [m] | \|heading\| at exit [°] | heading RMSE in tunnel [°] | ATE [m] |
+|---|---|---|---|---|---|---|
+| Naive ICP fusion | 0.333 ± 0.213 | 0.185 ± 0.094 | 0.736 ± 0.496 | 0.374 ± 0.355 | 0.307 ± 0.189 | 0.505 ± 0.198 |
+| Degeneracy-aware, round 1 | 0.629 ± 0.188 | 0.346 ± 0.107 | 0.222 ± 0.160 | 0.393 ± 0.360 | 0.509 ± 0.138 | 0.419 ± 0.102 |
+| **Degeneracy-aware, round 2** | **0.343 ± 0.216** | **0.189 ± 0.100** | **0.221 ± 0.160** | **0.374 ± 0.355** | **0.307 ± 0.189** | **0.275 ± 0.122** |
+
+The round-2 estimator now has the lateral and heading accuracy of naive fusion and keeps the
+3.3× lower axial error and the consistent axial covariance (|err|/σ = 0.90) of round 1. ATE drops
+from 0.419 to 0.275 m. The lateral error is not *lower* than naive. That is expected, because
+both now use the same heading information. What remains is heading drift, which scan-to-scan
+matching cannot remove.
 
 ### What failed and how I fixed it (edge cases)
 
@@ -313,6 +451,22 @@ the axis, reported with high confidence.
    a hall, where λ_min is 14–19. I picked 10 only after plotting the eigenvalue trace (above).
    With range 12 m, the tunnel's interior and both ends stay degenerate as long as the end walls
    are out of range.
+7. **(Round 2) My suspected "units bug in the information matrix" was the wrong suspect.** I
+   expected the extra lateral error to come from projecting the ICP information with a mixed
+   m/rad eigenvector. The Ω-consistent (whitened) projector changed the exit lateral error by
+   0.3 mm (0.6293 → 0.6290 m). The heading bias came from solution remapping inside the ICP
+   iterations, which pins the estimate to a conditional optimum (see the tunnel round-2 section).
+   Solving ICP fully and resetting only the axial translation afterwards fixed it (0.629 → 0.343 m).
+8. **(Round 2) SC and AEROS fail from an odometry start, and batch-incremental solving did not
+   fix SC.** I expected the incremental variant to help, since SC was designed for online use. It
+   did not: in this building the first true closure arrives after a full lap with metres of
+   drift, so every closure starts as a 20σ+ outlier. SC (incremental) has a median ATE of
+   0.80–1.48 m, about odometry level. AEROS fits α = −10 and rejects all closures. I kept these rows in
+   the table instead of dropping them; the warm start matters as much for these methods as it did for GNC.
+9. **(Round 2) SC's switch prior Ξ = 1 is harsh for well-calibrated closures.** The joint optimum is
+   s = 1/(1 + χ²), so a perfectly normal true closure (χ² ≈ 3) gets s ≈ 0.25. That is why SC keeps
+   only about 13 % of true closures at weight ≥ 0.5 and is slightly less accurate than GNC-TLS at
+   0 %. I left Ξ at the paper's value instead of tuning it on the test data.
 
 ## How it works
 
@@ -438,7 +592,7 @@ LU factorisation of *JᵀJ*, solved only for the needed columns.
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-pytest -q                                   # 25 tests, ~5 s
+pytest -q                                   # 40 tests, ~15 s
 python scripts/benchmark.py --runs 30       # Monte-Carlo table + box plot + NEES plot (~1.5-4 min)
 python scripts/runtime_scaling.py           # runtime vs #landmarks (~2-5 min; 480 landmarks dominates)
 bash scripts/download_datasets.sh           # Intel + Manhattan g2o files (~0.9 MB)
@@ -449,10 +603,29 @@ python scripts/make_gif.py --seed 0         # media/slam_demo.gif
 python scripts/robust_benchmark.py --seeds 10                       # aliasing sweep 0-50 % (~2 min)
 python scripts/robust_benchmark.py --seeds 10 --ratios 0.6 0.7 0.8 --tag _stress
 python scripts/robust_benchmark.py --seeds 10 --odom-sigma 0.04 0.02 0.6 --tag _highdrift
-python scripts/tunnel_benchmark.py --seeds 10                       # tunnel drift (~10 s)
+python scripts/robust_benchmark.py --seeds 10 --ratios 0.6 0.7 0.8 0.9 --tag _stress
+python scripts/tunnel_benchmark.py --seeds 10                       # tunnel drift, round 1 vs round 2 (~15 s)
+python scripts/tunnel_diagnostics.py --seeds 10                     # lateral-error diagnosis (JSON)
 python scripts/make_mujoco_gifs.py aliasing                         # media/mujoco_aliasing.gif
 python scripts/make_mujoco_gifs.py tunnel                           # media/mujoco_tunnel.gif
+python scripts/make_mujoco_gifs.py tunnel-fix                       # media/mujoco_tunnel_lateral_fix.gif
 ```
+
+### Live MuJoCo viewer
+
+`scripts/view.py` opens an interactive MuJoCo window (`mujoco.viewer.launch_passive`). It drives
+the robot along the simulated path through the look-alike corridors or the tunnel, and draws the
+`mj_multiRay` lidar rays, the true path (grey), the robust estimate (green: GNC-TLS / round-2
+degeneracy-aware fusion) and the non-robust one (red: plain LM / naive fusion).
+
+```bash
+mjpython scripts/view.py --scene tunnel                 # macOS: the passive viewer needs mjpython
+mjpython scripts/view.py --scene aliasing --ratio 0.3   # 30 % false loop closures
+python scripts/view.py --scene tunnel --loops 0         # Linux/Windows; --loops 0 repeats forever
+```
+
+Options: `--seed`, `--speed` (poses per second), `--no-estimate`. You can rotate and zoom the
+camera with the mouse; it follows the robot.
 
 Minimal API:
 
@@ -480,12 +653,14 @@ src/slam2d/
   g2o.py          VERTEX_SE2 / EDGE_SE2 reader
   metrics.py      ATE (raw + aligned), RPE, landmark RMSE, NEES + χ² bounds
   viz.py          shared plotting helpers
-  robust.py       Huber / DCS / GNC-GM / GNC-TLS re-weighting of loop closures
+  robust.py       Huber / DCS / GNC-GM / GNC-TLS re-weighting, switchable constraints (joint LM),
+                  AEROS-style adaptive Barron kernel, batch-incremental wrapper
   aliasing.py     look-alike corridor building, true + aliased (false) loop closures
   lidar.py        2D ray caster, point-to-line ICP, degeneracy detection + solution remapping
   tunnel.py       tunnel world; wheel-only / naive / degeneracy-aware lidar odometry
   mujoco_scene.py MJCF builder, wheeled robot, mj_multiRay lidar, overlay markers
-scripts/          benchmarks, runtime scaling, g2o benchmark, GIFs (matplotlib + MuJoCo)
+scripts/          benchmarks, runtime scaling, g2o benchmark, GIFs (matplotlib + MuJoCo),
+                  view.py (live MuJoCo viewer), tunnel_diagnostics.py
 tests/            numerical Jacobian checks, solver/filter regression tests
 results/          CSV/Markdown outputs of the scripts (source of every number above)
 media/            GIF and plots
@@ -497,7 +672,8 @@ media/            GIF and plots
   then re-run the NEES check.
 - **Data association in the graph back end:** gate candidate loop closures on graph marginals,
   and add pairwise-consistency maximisation (PCM) before GNC for the > 70 % outlier regime.
-  Switchable constraints are not implemented yet.
+  SC and the AEROS-style kernel are implemented (round 2). Not done yet: folding α into the
+  least-squares problem as in the AEROS paper, and tuning c.
 - **Incremental smoothing:** an iSAM-style update of the factorisation instead of re-solving.
   Also exploit the arrow structure with a Schur complement on the landmarks.
 - **Real sensor data:** a scan-matching front end (ICP) on the Intel raw laser logs, so loop

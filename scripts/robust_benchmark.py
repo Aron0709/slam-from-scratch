@@ -76,11 +76,13 @@ def main() -> None:
                         "cpu_s": cpu,
                     }
                 )
+                if res.alphas:
+                    rows[-1]["alpha"] = res.alphas[-1]
             print(f"ratio {ratio:.1f} seed {seed} done", flush=True)
 
     out_csv = ROOT / "results" / f"robust_aliasing{args.tag}.csv"
     with out_csv.open("w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w = csv.DictWriter(f, fieldnames=[*rows[0].keys(), "alpha"], restval="")
         w.writeheader()
         for r in rows:
             w.writerow({k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in r.items()})
@@ -136,25 +138,40 @@ def main() -> None:
     lines += ["|---|" + "---|" * len(args.ratios)]
     for m in VARIANTS:
         lines.append(f"| {m} | " + " | ".join(f"{np.median(stat(m, r, 'cpu_s')):.2f}" for r in args.ratios) + " |")
+    lines += ["", "## AEROS: fitted kernel shape α at convergence, median (min, max) over seeds", ""]
+    lines += ["| Method | " + " | ".join(f"{int(100 * r)} %" for r in args.ratios) + " |"]
+    lines += ["|---|" + "---|" * len(args.ratios)]
+    for m in VARIANTS:
+        if VARIANTS[m][0] != "aeros":
+            continue
+        cells = []
+        for r in args.ratios:
+            a = np.array([float(x["alpha"]) for x in rows if x["method"] == m and x["ratio"] == r])  # type: ignore[arg-type]
+            cells.append(f"{np.median(a):.2f} ({np.min(a):.2f}, {np.max(a):.2f})")
+        lines.append(f"| {m} | " + " | ".join(cells) + " |")
     (ROOT / "results" / f"robust_aliasing{args.tag}.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
-    colors = ["#888888", "#d62728", "#ff7f0e", "#9467bd", "#8c564b", "#1f77b4", "#2ca02c"]
+    colors = [
+        "#888888", "#d62728", "#ff7f0e", "#9467bd", "#8c564b", "#1f77b4", "#2ca02c",
+        "#e377c2", "#f7b6d2", "#bcbd22", "#17becf", "#9edae5",
+    ]
     pct = 100 * np.asarray(args.ratios)
     for m, c in zip(methods, colors):
         for ax, key in zip(axes, ["ate", "rpe"]):
             med = np.array([np.median(stat(m, r, key)) for r in args.ratios])
             lo = np.array([np.percentile(stat(m, r, key), 25) for r in args.ratios])
             hi = np.array([np.percentile(stat(m, r, key), 75) for r in args.ratios])
-            ax.plot(pct, med, "o-", color=c, label=m, lw=2 if "odometry start" in m else 1.3)
+            ls = "--" if m.startswith(("SC", "AEROS")) else "-"
+            ax.plot(pct, med, "o" + ls, color=c, label=m, lw=2 if m == "GNC-TLS (odometry start)" else 1.3)
             ax.fill_between(pct, lo, hi, color=c, alpha=0.12)
     for ax, t in zip(axes, ["ATE RMSE [m]", "RPE (10 steps) translation [m]"]):
         ax.set_yscale("log")
         ax.set_xlabel("false loop closures [% of all closures]")
         ax.set_ylabel(t)
         ax.grid(alpha=0.3, which="both")
-    axes[0].legend(fontsize=8, loc="center right")
+    axes[0].legend(fontsize=7, loc="center right")
     fig.suptitle(f"Perceptual aliasing: median and IQR over {args.seeds} seeds")
     fig.tight_layout()
     fig.savefig(ROOT / "media" / f"robust_ate_vs_outliers{args.tag}.png", dpi=130)
